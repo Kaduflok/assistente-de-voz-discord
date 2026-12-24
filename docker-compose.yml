@@ -1,0 +1,28 @@
+# IA online:               docker compose up -d --build
+# IA na VPS, sem placa:    docker compose --profile local up -d --build
+# VPS com placa NVIDIA:    docker compose --profile local -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  ollama:
+    image: ollama/ollama
+    profiles: [local]
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_CONTEXT_LENGTH: "4096"
+    volumes:
+      - ollama:/root/.ollama
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN}
+      LLM_URL: ${LLM_URL}
+      LLM_KEY: ${LLM_KEY:-}
+      OPENROUTER_KEY: ${OPENROUTER_KEY:-}
+    volumes:
+      - ./models:/app/models
+      - ./dados:/app/dados
+      - ./config.json:/app/config.json:ro
+volumes:
+  ollama:
