@@ -14,6 +14,15 @@ export function distancia(a, b) {
   return ant[b.length];
 }
 
+const russas = Object.fromEntries('а a б b в v г g д d е e ё io ж j з z и i й i к k л l м m н n о o п p р r с s т t у u ф f х h ц ts ч ch ш sh щ sh ъ _ ы i ь _ э e ю iu я ia'.split(' ')
+  .reduce((l, x, i, t) => (i % 2 ? l : [...l, [x, t[i + 1].replace('_', '')]]), []));
+
+/** Com barulho, a transcrição às vezes ouve português e escreve com letras russas: "Ассистенте пара музика" vira "assistente para musica". */
+export function semCirilico(texto) {
+  if (!/\p{Script=Cyrillic}/u.test(texto)) return texto;
+  return texto.toLowerCase().replace(/\p{Script=Cyrillic}/gu, (l) => russas[l] ?? '').replace(/muzika|muziku/g, 'musica');
+}
+
 /** Diz se o texto cita o nome do bot. Nomes longos aceitam um erro de transcrição. */
 export function chamouBot(texto, nomes = [config.nome, ...config.apelidos]) {
   const palavras = normalizar(texto).match(/[\p{L}\p{N}]+/gu) || [];
@@ -21,6 +30,20 @@ export function chamouBot(texto, nomes = [config.nome, ...config.apelidos]) {
     const alvo = normalizar(n);
     return palavras.some((p) => p === alvo || (alvo.length >= 6 && distancia(p, alvo) <= 1));
   });
+}
+
+/** Diz se a pessoa pode ter chamado o bot, aceitando o nome mal ouvido ("Acistente", "assis tente"). Decide quando vale usar a transcrição paga. */
+export function pareceChamar(texto, nomes) {
+  if (chamouBot(texto, nomes)) return true;
+  const palavras = normalizar(texto).match(/[\p{L}\p{N}]+/gu) ?? [];
+  const juntas = palavras.slice(1).map((p, i) => palavras[i] + p); // o nome pode vir partido em dois
+  return nomes.map(normalizar).some((n) => [...palavras, ...juntas].some((p) => distancia(p, n) <= Math.floor(n.length / 4)));
+}
+
+/** "Assistente, sai da call". A frase toda tem de ser o pedido, porque "sai da call, Beto" é com outra pessoa. */
+export function pediuParaSair(texto, nomes = [config.nome, ...config.apelidos]) {
+  const n = normalizar(texto).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter((p) => !nomes.some((x) => normalizar(x) === p)).join(' ');
+  return /^(?:(?:o|oh|ei|agora|entao|ja) )*(?:(?:voce |vc )?pode )?(?:sai|saia|sair|desconecta|desconectar)(?: fora)? (?:da|dessa|desta|do) (?:call|chamada|ligacao|canal|calma|cal|col)(?: (?:ai|agora|por favor|ja))*$/.test(n);
 }
 
 /** Deixa o texto bom para ser falado: sem links, emojis, código ou marcação. */

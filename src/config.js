@@ -22,12 +22,27 @@ export const modelos = [
     .map((nome) => ({ nome, url, chave, local })),
 ];
 
+/** Quem o bot pode ser. O primeiro é o principal, com os dados do começo do config.json. */
+export const personagens = {
+  assistente: {
+    nome: config.nome, artigo: config.artigo ?? 'o', apelidos: config.apelidos ?? [], personalidade: config.personalidade,
+    amostra: config.vozOnline?.amostra, textoDaAmostra: config.vozOnline?.textoDaAmostra, voz: config.voz,
+  },
+  ...config.personagens,
+};
+for (const [id, p] of Object.entries(personagens)) p.id = id;
+const principal = personagens.assistente;
+
+/** Os nomes que chamam cada personagem. Os outros também atendem pelo nome do principal; o principal só atende pelo dele. */
+export const nomesDe = (p) => [p.nome, ...p.apelidos, ...(p === principal ? [] : [principal.nome, ...principal.apelidos])];
+export const nomesDeTodos = [...new Set(Object.values(personagens).flatMap(nomesDe))];
+
 // Ajustes de cada servidor, mudados pelo comando /config.
 const arquivo = path.join(raiz, 'dados', 'servidores.json');
 const servidores = existsSync(arquivo) ? JSON.parse(readFileSync(arquivo, 'utf8')) : {};
 
 const padrao = {
-  personalidade: config.personalidade,
+  personagem: principal.id,
   maxPalavras: config.maxPalavras,
   segundosDeConversa: config.segundosDeConversa,
   volumeDaMusica: config.volumeDaMusica ?? 0.4,
@@ -39,7 +54,15 @@ const padrao = {
   ...config.padrao,
 };
 
-export const lerAjustes = (guildId) => ({ ...padrao, ...servidores[guildId] });
+/** Os ajustes que valem agora. `bot` é o personagem escolhido, e `personalidade`, a dele neste servidor. */
+export function lerAjustes(guildId) {
+  const a = { ...padrao, ...servidores[guildId] };
+  const bot = personagens[a.personagem] ?? principal;
+  // Antes de haver personagens, a personalidade mudada no painel ficava em `personalidade`: é a do principal.
+  const personalidades = Object.fromEntries(Object.values(personagens)
+    .map((p) => [p.id, a.personalidades?.[p.id] || (p === principal && a.personalidade) || p.personalidade]));
+  return { ...a, bot, personalidades, personalidade: personalidades[bot.id] };
+}
 
 export function salvarAjustes(guildId, mudancas) {
   // Passar pelo JSON tira o que ficou undefined, que volta a valer o padrão.
@@ -48,10 +71,17 @@ export function salvarAjustes(guildId, mudancas) {
   return lerAjustes(guildId);
 }
 
-/** Volta tudo ao padrão, menos os apelidos das pessoas, os cargos e o canal de logs. */
+/** Muda a personalidade de cada personagem: { assistente: 'texto', luna: '' }. Vazio volta à padrão. */
+export function salvarPersonalidades(guildId, textos) {
+  const novas = { ...servidores[guildId]?.personalidades };
+  for (const [id, t] of Object.entries(textos)) novas[id] = t && t !== personagens[id].personalidade ? t : undefined;
+  return salvarAjustes(guildId, { personalidades: novas, ...('assistente' in textos && { personalidade: undefined }) });
+}
+
+/** Volta tudo ao padrão, menos o personagem, os apelidos das pessoas, os cargos e o canal de logs. */
 export function restaurarAjustes(guildId) {
-  const { apelidos, canalDeLogs, cargosAtende, cargosIgnora } = lerAjustes(guildId);
-  servidores[guildId] = { apelidos, canalDeLogs, cargosAtende, cargosIgnora };
+  const { personagem, apelidos, canalDeLogs, cargosAtende, cargosIgnora } = lerAjustes(guildId);
+  servidores[guildId] = { personagem, apelidos, canalDeLogs, cargosAtende, cargosIgnora };
   gravar();
 }
 

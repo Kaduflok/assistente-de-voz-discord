@@ -2,23 +2,29 @@ import OpusScript from 'opusscript';
 import {
   EndBehaviorType, NoSubscriberBehavior, VoiceConnectionStatus, createAudioPlayer, entersState, joinVoiceChannel,
 } from '@discordjs/voice';
-import { config, lerAjustes } from './config.js';
+import { config, lerAjustes, nomesDe } from './config.js';
+import { PARECIDO, Trilha, forca, semelhanca } from './eco.js';
 import { SemLimite, escolherTema, outrasBuscas, responder } from './ia.js';
 import { Misturador } from './misturador.js';
 import { atende, entenderRemocao, pedidoDeRemocao } from './moderacao.js';
-import { abrirMusica, buscarMusica, buscarPlaylist, entenderMusica, nomeDaFaixa, pedidoClaro } from './musica.js';
+import { abrirMusica, buscarMusica, buscarPlaylist, corrigirNome, entenderMusica, nomeDaFaixa, pedidoClaro } from './musica.js';
 import { registro } from './registro.js';
-import { chamouBot, criarFiltro, limparParaFala, prepararEscrita, separarFrases } from './texto.js';
+import { chamouBot, criarFiltro, pediuParaSair, limparParaFala, prepararEscrita, separarFrases } from './texto.js';
 import { gerarAudio, transcrever, usandoVozOnline } from './voz.js';
 
 const TAXA = 16000;
 const MIN_AMOSTRAS = TAXA * 0.4;
 const MAX_AMOSTRAS = TAXA * 30;
+const MAX_COM_MUSICA = TAXA * 12; // o som da caixa pode não ter pausa; um pedido no meio não pode esperar tanto
 const MAX_FILA = 5;
 const MAX_HISTORICO = 12;
 const MAX_MUSICAS = 20; // pedidas uma a uma; as da playlist não contam
 const MAX_DITO = 5000; // linhas guardadas para o /transcricao
 const MAX_FALHAS = 5; // músicas seguidas que não abrem
+const INSISTE_MS = 20_000; // depois disso, não tenta outra versão da mesma música
+const CONVERSA_COM_MUSICA_MS = 12_000; // com música tocando, a conversa sem dizer o nome dura só isto
+const DEPOIS_DO_ECO_MS = 30_000; // o microfone devolveu a música: por este tempo ela não abaixa por causa dele
+const AVISA_MS = 2000; // busca mais longa que isto: avisa que está procurando
 
 export const sessoes = new Map(); // guildId -> Sessao
 
@@ -27,13 +33,18 @@ export class Sessao {
   constructor(canal) {
     this.canal = canal;
     this.guildId = canal.guild.id;
+    this.personagem = this.bot.id;
     this.historico = [];
     this.dito = []; // tudo o que foi dito nesta call
     this.vistos = new Map(); // userId -> quando os cargos foram conferidos
     this.ouvindo = new Set();
+    this.falando = new Set(); // quem está falando por cima da música
+    this.ecos = new Map(); // userId -> até quando o microfone dele não abaixa a música
     this.conversas = new Map(); // userId -> até quando pode falar sem dizer o nome
     this.fila = []; // tarefas de fala, uma por vez
     this.atual = null;
+    this.buscas = []; // pedidos de música, um por vez; correm ao lado da conversa, para ele não ficar mudo enquanto procura
+    this.buscando = null;
     this.vez = Promise.resolve(); // quem está falando; as falas saem na ordem em que foram pedidas
     this.leituras = new AbortController();
     this.musicas = []; // próximas: { faixas, lista }. `faixas` vai da melhor para a pior; `lista` diz se veio de uma playlist
@@ -74,11 +85,31 @@ export class Sessao {
   }
 
   /** Escreve nos logs o que o bot disse. */
-  anotarFala(texto, como) { this.anotar(prepararEscrita(texto), config.nome, como); }
+  anotarFala(texto, como) { this.anotar(prepararEscrita(texto), this.bot.nome, como); }
 
   pronta() { return entersState(this.conexao, VoiceConnectionStatus.Ready, 20_000); }
 
   get ajustes() { return lerAjustes(this.guildId); }
+
+  /** O personagem que está valendo neste servidor. */
+  get bot() { return this.ajustes.bot; }
+
+  /** Diz se o texto cita o nome do bot. */
+  chamou(texto) { return chamouBot(texto, nomesDe(this.bot)); }
+
+  /** Depois de mexer no painel: se o personagem mudou, esquece a conversa do outro e se apresenta. A música continua. */
+  conferirPersonagem() {
+    if (this.bot.id === this.personagem) return;
+    this.personagem = this.bot.id;
+    this.fila.length = 0;
+    this.atual?.controle.abort();
+    this.leituras.abort();
+    this.leituras = new AbortController();
+    this.historico = [];
+    this.conversas.clear();
+    const { nome, artigo } = this.bot;
+    this.enfileirar({ userId: null, executar: (sinal) => this.falar(`[animado] Oi, gente! Agora é ${artigo} ${nome} na call.`, sinal) });
+  }
 
   /** O apelido escolhido com /apelido ou, sem ele, o nome no servidor. */
   nomeDe(pessoa) { return this.ajustes.apelidos[pessoa.id] ?? pessoa.displayName; }
@@ -86,11 +117,17 @@ export class Sessao {
   sair() {
     if (sessoes.get(this.guildId) === this) {
       sessoes.delete(this.guildId);
-      this.anotar(`${config.nome} saiu da call`);
+      this.anotar(`${this.bot.nome} saiu da call`);
     }
     this.parar();
     this.som.fechar();
     if (this.conexao.state.status !== VoiceConnectionStatus.Destroyed) this.conexao.destroy();
+  }
+
+  /** "Assistente, sai da call": se despede e sai. */
+  despedir(avisar) {
+    this.parar();
+    this.enfileirar({ userId: null, executar: async (sinal) => { try { await avisar('Falou, gente! Tô saindo.', sinal); } finally { this.sair(); } } });
   }
 
   /** Cala o bot, para a música e esquece o que estava na fila. */
@@ -114,6 +151,8 @@ export class Sessao {
     const opus = new OpusScript(TAXA, 1);
     const partes = [];
     let total = 0;
+    const comMusica = Boolean(this.musica);
+    const trilha = new Trilha();
     const fluxo = this.conexao.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: config.silencioMs },
     });
@@ -124,22 +163,44 @@ export class Sessao {
         for (let i = 0; i < f.length; i++) f[i] = pcm.readInt16LE(i * 2) / 32768;
         partes.push(f);
         total += f.length;
-        if (total >= MAX_AMOSTRAS) fluxo.destroy();
+        trilha.anotar(forca(f));
+        if (partes.length === 3) this.abaixarMusica(userId, true);
+        if (total >= (comMusica ? MAX_COM_MUSICA : MAX_AMOSTRAS)) fluxo.destroy();
       } catch { /* pacote perdido ou corrompido */ }
     });
     fluxo.on('error', (e) => console.error('erro ao ouvir:', e.message));
     fluxo.once('close', async () => {
       this.ouvindo.delete(userId);
+      this.abaixarMusica(userId, false);
+      // Cortado por ser comprido: o Discord só avisa de novo depois de um silêncio, então continua ouvindo por conta própria.
+      if (sessoes.get(this.guildId) === this && this.conexao.receiver.speaking.users?.has(userId)) this.ouvir(userId);
       opus.delete();
       if (total < MIN_AMOSTRAS) return;
       const audio = new Float32Array(total);
       let pos = 0;
       for (const p of partes) { audio.set(p, pos); pos += p.length; }
       try {
-        const texto = await transcrever(audio);
+        const eco = semelhanca(trilha, this.som.tocado) >= PARECIDO;
+        const texto = await transcrever(audio, { comMusica, online: !eco, chamados: nomesDe(this.bot) }); // o eco não sai do PC nem gasta créditos
+        // O microfone só devolveu o som do bot: não é a pessoa falando.
+        if (eco && !this.chamou(texto)) return void this.ecos.set(userId, Date.now() + DEPOIS_DO_ECO_MS);
         if (texto) await this.ouviu(userId, texto);
       } catch (e) { console.error('erro ao transcrever:', e.message); }
     });
+  }
+
+  /** Enquanto alguém fala, a música abaixa: entra menos no microfone e o bot entende melhor. */
+  abaixarMusica(userId, falando) {
+    if (falando && config.abaixarAoOuvir !== false && Date.now() >= (this.ecos.get(userId) ?? 0)) this.falando.add(userId);
+    else this.falando.delete(userId);
+    this.som.atenuada = this.falando.size > 0;
+  }
+
+  /** Se a pessoa ainda pode falar sem dizer o nome. Com música, o prazo é curto e não vale durante uma resposta: pode ser a letra ou alguém cantando. */
+  emConversa(userId) {
+    const falta = (this.conversas.get(userId) ?? 0) - Date.now();
+    if (!this.musica) return falta > 0;
+    return !this.atual && falta > Math.max(0, this.ajustes.segundosDeConversa * 1000 - CONVERSA_COM_MUSICA_MS);
   }
 
   /** A pessoa, com os cargos atuais. O Discord não avisa quando mudam, então confere a cada minuto se houver regra de cargos. */
@@ -153,15 +214,16 @@ export class Sessao {
   }
 
   async ouviu(userId, texto) {
-    const emConversa = Date.now() < (this.conversas.get(userId) ?? 0);
+    const emConversa = this.emConversa(userId);
     const membro = await this.membro(userId);
     if (membro.user.bot) return;
     this.anotar(texto, membro.displayName, 'voz');
     if (!atende(membro, this.ajustes)) return;
-    if (this.ajustes.quando !== 'sempre' && !emConversa && !chamouBot(texto)) return;
+    if (this.ajustes.quando !== 'sempre' && !emConversa && !this.chamou(texto)) return;
     const avisar = (t, sinal) => this.falar(t, sinal);
-    if (chamouBot(texto) && this.comandoDeRemocao(texto, userId, [], avisar)) return;
-    if (this.comandoDeMusica(texto, userId, chamouBot(texto), avisar)) return;
+    if (this.chamou(texto) && this.comandoDeRemocao(texto, userId, [], avisar)) return;
+    if (this.chamou(texto) && pediuParaSair(texto, nomesDe(this.bot))) return this.despedir(avisar);
+    if (this.comandoDeMusica(texto, userId, this.chamou(texto), avisar)) return;
     this.pedirResposta({ userId, nome: this.nomeDe(membro), texto, saida: 'audio' });
   }
 
@@ -175,7 +237,7 @@ export class Sessao {
     if (!atende(msg.member, this.ajustes)) return;
     const nome = this.nomeDe(msg.member ?? msg.author);
     const leitura = chat === 'ler' || chat === 'ler_e_responder' ? `${limparParaFala(nome)} disse: ${texto}` : '';
-    const responde = chat !== 'ler' && (quando === 'sempre' || msg.mentions.users.has(msg.client.user.id) || chamouBot(msg.content));
+    const responde = chat !== 'ler' && (quando === 'sempre' || msg.mentions.users.has(msg.client.user.id) || this.chamou(msg.content));
     if (!responde && leitura) this.enfileirar({ userId: null, executar: () => this.lerEmVoz(leitura) });
     if (responde) {
       const avisar = async (t, sinal) => {
@@ -183,10 +245,11 @@ export class Sessao {
         if (saida === 'chat') this.anotarFala(t, 'chat');
         else await this.falar(t, sinal);
       };
-      const chamou = msg.mentions.users.has(msg.client.user.id) || chamouBot(msg.content);
+      const chamou = msg.mentions.users.has(msg.client.user.id) || this.chamou(msg.content);
       // As pessoas marcadas no texto, menos o bot. Uma resposta a alguém não conta como marcação.
       const ids = [...new Set([...msg.content.matchAll(/<@!?(\d+)>/g)].map((m) => m[1]))].filter((id) => id !== msg.client.user.id);
       if (chamou && this.comandoDeRemocao(msg.cleanContent, msg.author.id, ids, avisar)) return void (leitura && this.lerEmVoz(leitura));
+      if (chamou && pediuParaSair(msg.cleanContent, nomesDe(this.bot))) return this.despedir(avisar);
       // Enquanto lê a mensagem em voz alta, já procura a música ou pensa na resposta.
       if (this.comandoDeMusica(msg.cleanContent, msg.author.id, chamou, avisar)) return void (leitura && this.lerEmVoz(leitura));
       this.pedirResposta({ userId: msg.author.id, nome, texto, saida, msg, leitura });
@@ -210,8 +273,11 @@ export class Sessao {
 
   /** Se o texto for um pedido de música, atende e devolve true. */
   comandoDeMusica(texto, userId, chamou, avisar) {
-    const c = entenderMusica(texto);
+    // "eu pedi sete do sete do Lil Gela" só vale como pedido com um artista conhecido; por isso o nome é corrigido antes.
+    const c = entenderMusica(texto) ?? (chamou ? entenderMusica(corrigirNome(texto.replace(/[\s.!?]+$/, ''))) : null);
     if (!c) return false;
+    if (c.pedido && !/https?:/.test(c.pedido)) c.pedido = corrigirNome(c.pedido);
+    if (c.duvida && !(chamou && this.temMusica)) return false;
     // Com música tocando e sem o nome do bot, um "passa" ou "troca" solto não vale: pode ser conversa entre as pessoas.
     if (!chamou && this.temMusica && !pedidoClaro(texto, c.acao)) return false;
     if (['tocar', 'playlist', 'escolher'].includes(c.acao)) {
@@ -229,16 +295,24 @@ export class Sessao {
     return true;
   }
 
-  get temMusica() { return Boolean(this.musica || this.abrindo || this.musicas.length || this.atual?.musica); }
+  get temMusica() { return Boolean(this.musica || this.abrindo || this.musicas.length || this.buscando); }
 
   /** `cancelar` é chamado se o pedido for descartado antes de terminar. */
   pedirMusica(pedido, avisar, cancelar) {
-    this.enfileirar({ userId: null, musica: true, cancelar, executar: (sinal) => this.procurarMusica(pedido, avisar, sinal) });
+    this.enfileirarBusca({ cancelar, executar: (sinal) => this.comAviso(this.procurarMusica(pedido, avisar, sinal), sinal) });
   }
 
   /** Sem `pedido`, o bot escolhe a playlist pelo clima da conversa. */
   pedirPlaylist(pedido, avisar, cancelar) {
-    this.enfileirar({ userId: null, musica: true, cancelar, executar: (sinal) => this.procurarPlaylist(pedido, avisar, sinal) });
+    this.enfileirarBusca({ cancelar, executar: (sinal) => this.comAviso(this.procurarPlaylist(pedido, avisar, sinal), sinal) });
+  }
+
+  /** Se a busca demorar, avisa em voz alta, para ninguém achar que ele não ouviu. */
+  async comAviso(busca, sinal) {
+    const relogio = setTimeout(() => {
+      if (!sinal.aborted && !this.musica && this.ajustes.saida !== 'chat') this.falar('Peraí, estou procurando.', sinal).catch(() => {});
+    }, AVISA_MS);
+    try { return await busca; } finally { clearTimeout(relogio); }
   }
 
   /** Faz a busca; se o SoundCloud falhar, avisa e devolve undefined. */
@@ -307,7 +381,9 @@ export class Sessao {
       while (this.musicas.length) {
         const { faixas, lista } = this.musicas.shift();
         controle.lista = lista;
+        const inicio = Date.now();
         for (const faixa of faixas) {
+          if (Date.now() - inicio > INSISTE_MS) break;
           try {
             const musica = await abrirMusica(faixa, controle.signal);
             if (controle.signal.aborted) { musica.fechar(); return null; }
@@ -348,12 +424,10 @@ export class Sessao {
 
   pararMusica() {
     this.musicas.length = 0;
-    for (const t of this.fila) if (t.musica) t.cancelar?.();
-    this.fila = this.fila.filter((t) => !t.musica);
-    if (this.atual?.musica) {
-      this.atual.cancelar?.();
-      this.atual.controle.abort();
-    }
+    for (const t of this.buscas) t.cancelar?.();
+    this.buscas.length = 0;
+    this.buscando?.cancelar?.();
+    this.buscando?.controle.abort();
     this.abrindo?.abort();
     this.abrindo = null;
     this.tirarMusica();
@@ -372,15 +446,33 @@ export class Sessao {
   }
 
   enfileirar(tarefa) {
-    if (this.fila.length >= MAX_FILA) this.fila.shift().cancelar?.();
+    if (this.fila.length >= MAX_FILA) this.fila.shift();
     this.fila.push(tarefa);
     if (!this.atual) this.rodarFila();
+  }
+
+  enfileirarBusca(tarefa) {
+    if (this.buscas.length >= MAX_FILA) this.buscas.shift().cancelar?.();
+    this.buscas.push(tarefa);
+    if (!this.buscando) this.rodarBuscas();
+  }
+
+  async rodarBuscas() {
+    let tarefa;
+    while ((tarefa = this.buscas.shift())) {
+      this.buscando = { cancelar: tarefa.cancelar, controle: new AbortController() };
+      const { signal } = this.buscando.controle;
+      try { await tarefa.executar(signal); } catch (e) {
+        if (!signal.aborted) console.error('erro ao procurar música:', e.message);
+      }
+    }
+    this.buscando = null;
   }
 
   async rodarFila() {
     let tarefa;
     while ((tarefa = this.fila.shift())) {
-      this.atual = { userId: tarefa.userId, musica: tarefa.musica, cancelar: tarefa.cancelar, controle: new AbortController() };
+      this.atual = { userId: tarefa.userId, controle: new AbortController() };
       const { signal } = this.atual.controle;
       try { await tarefa.executar(signal); } catch (e) {
         if (signal.aborted) continue;
@@ -424,14 +516,14 @@ export class Sessao {
       // O segundo pedaço continua com a emoção do primeiro, se não trouxer outra.
       if (!espera.startsWith('[')) espera = `${emocao} ${espera}`.trim();
       emocao = espera.match(/\[(?!risada)[^\]]*\]/gi)?.at(-1) ?? emocao;
-      const fala = this.tocar(gerarAudio(espera, sinal), sinal);
+      const fala = this.tocar(gerarAudio(espera, sinal, this.bot), sinal);
       espera = '';
       comecou = true;
       falas = Promise.all([falas, fala]);
       falas.catch(() => {});
     };
     try {
-      for await (const pedaco of responder(this.historico, sinal, { ...this.ajustes, tocando: this.musica && (nomeDaFaixa(this.musica.faixa) || 'uma música') })) {
+      for await (const pedaco of responder(this.historico, sinal, { ...this.ajustes, procurando: Boolean(this.buscando), tocando: this.musica && (nomeDaFaixa(this.musica.faixa) || 'uma música') })) {
         const [frases, novo] = separarFrases(resto + pedaco);
         resto = novo;
         frases.forEach(dizer);
@@ -456,7 +548,7 @@ export class Sessao {
 
   async falar(texto, sinal) {
     this.anotarFala(texto, 'voz');
-    await this.tocar(gerarAudio(texto, sinal), sinal);
+    await this.tocar(gerarAudio(texto, sinal, this.bot), sinal);
   }
 
   /** Lê uma mensagem do chat. Só /parar interrompe; uma mensagem nova da mesma pessoa não corta a leitura. */

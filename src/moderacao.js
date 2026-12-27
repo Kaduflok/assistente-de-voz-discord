@@ -1,7 +1,7 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
 } from 'discord.js';
-import { config, lerAjustes } from './config.js';
+import { config, lerAjustes, nomesDeTodos } from './config.js';
 import { distancia, normalizar } from './texto.js';
 
 const VALE_MS = 60_000; // tempo para confirmar
@@ -27,7 +27,7 @@ export function atende(membro, ajustes) {
 
 // ---------- entender o pedido ----------
 
-const nomes = [config.nome, ...config.apelidos].map(normalizar).join('|');
+const nomes = nomesDeTodos.map(normalizar).join('|');
 const inicio = new RegExp(`^(?:[\\s,.!?]+|(?:<@!?\\d+>|@?(?:${nomes})|o|oi|ola|ei|hey|ai|entao|por favor|(?:voce |vc )?(?:pode|consegue))(?![\\p{L}\\p{N}]))+`, 'u');
 const fim = new RegExp(`(?:[\\s,.!?]+(?:${nomes}|ai|agora|por favor|pra mim))*[\\s,.!?]*$`, 'u');
 const verbo = '(?:tira|tire|tirar|remove|remova|remover|expulsa|expulse|expulsar|kicka|kick|kickar|kika|desconecta|desconecte|desconectar|derruba|derrube|derrubar)';
@@ -81,7 +81,7 @@ export async function remover(guild, pedinteId, alvoId, onde, soConferir = false
   if (pedinte.id !== guild.ownerId && alvo.roles.highest.comparePositionTo(pedinte.roles.highest) >= 0) {
     return nao(`Não posso remover ${nome}: tem um cargo igual ou maior que o seu.`);
   }
-  const motivo = `Pedido de ${pedinte.user.username} pelo ${config.nome}`;
+  const motivo = `Pedido de ${pedinte.user.username} por ${lerAjustes(guild.id).bot?.nome ?? config.nome}`;
   if (onde === 'servidor') {
     if (!alvo.kickable) return nao(`Não consigo remover ${nome}. Preciso da permissão Expulsar membros e de um cargo acima do dele.`);
     if (!soConferir) await alvo.kick(motivo);

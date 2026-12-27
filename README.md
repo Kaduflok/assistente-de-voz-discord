@@ -1,7 +1,7 @@
 # Assistente de voz para Discord
 
 Bot de Discord que entra na call, ouve as pessoas, lê o chat da call e responde falando ou escrevendo.
-O que as pessoas falam é transcrito na própria máquina e o áudio não é gravado, mas o texto fica guardado nos logs (veja "Logs da call"). A voz do bot vem da Fish, pelo OpenRouter
+O que as pessoas falam é transcrito na própria máquina. Só quando alguém chama o bot pelo nome (ou algo parecido), o áudio daquela fala vai para um serviço da internet que entende melhor (Scribe v3, pelo OpenRouter, só em servidores que não guardam o áudio); se ele falhar, vale a transcrição da máquina. O áudio não é gravado, mas o texto fica guardado nos logs (veja "Logs da call"). A voz do bot vem da Fish, pelo OpenRouter
 (só o texto da resposta é enviado); se ela falhar, entra a voz da própria máquina. Com a IA online, o texto do que é dito ao bot
 (com o nome de quem falou) vai para o serviço de IA.
 
@@ -13,6 +13,7 @@ O que as pessoas falam é transcrito na própria máquina e o áudio não é gra
 4. Em **OAuth2 > URL Generator**, marque `bot` e `applications.commands`. Nas permissões, marque
    **View Channels**, **Send Messages**, **Read Message History**, **Connect** e **Speak**.
    Para ele poder tirar pessoas, marque também **Move Members** (da call) e **Kick Members** (do servidor).
+   Para o nome mudar quando você troca de personagem, marque **Change Nickname**.
 5. Abra o link gerado e adicione o bot ao seu servidor.
 
 ## 2. Criar a chave da IA
@@ -57,6 +58,7 @@ Na call (ou no chat dela), diga o nome do bot e o pedido:
 - "Assistente, toca a playlist Sertanejo 2026" ou "Assistente, coloca uma playlist de pagode"
 - "Assistente, escolhe uma playlist": ele escolhe pelo clima da conversa, sem repetir as que já tocou
 - "Assistente, pula essa", "Assistente, pausa a música", "Assistente, continua" e "Assistente, para a música"
+- "Assistente, sai da call"
 
 Se já houver música tocando, a nova entra na fila. Quando o Assistente fala, a música continua, mais baixa que a voz
 dele, e depois volta ao volume normal. De cada playlist entram até 50 músicas. Uma playlist nova entra no lugar da antiga, e uma
@@ -66,7 +68,7 @@ Não precisa de conta nem de chave, mas o PC precisa do `yt-dlp` e do `ffmpeg` (
     winget install yt-dlp.yt-dlp Gyan.FFmpeg
 
 Se um dia as músicas pararem de abrir, atualize o `yt-dlp`. Faixas pagas do SoundCloud não tocam; ele tenta outra versão.
-O volume da música muda no `/config`, no botão **Volume da música**, e vale até para a que já está tocando.
+O volume da música muda no `/config`, no botão **Tempo e volume**, e vale até para a que já está tocando.
 O volume inicial dos servidores fica em `volumeDaMusica`, no `config.json` (0.4 = 40%).
 
 Nenhuma música fica salva: os pedaços baixados são apagados assim que o download termina, e o resto sai da memória quando ela acaba.
@@ -115,25 +117,36 @@ No painel do `/config` dá para mudar, e vale na hora, só naquele servidor:
 - **Chat**: responder a tudo, só quando escrevem o nome dele, só ler, ler e responder, ou ignorar.
 - **Como responde ao chat**: falando, escrevendo, ou os dois.
 - **Tamanho das respostas**: de bem curtas a bem longas.
-- **Botões**: personalidade, como chama as pessoas em geral, tempo de conversa sem repetir o nome, volume da música e voltar ao padrão
-  (os apelidos ficam).
+- **Trocar para a Luna / para o Assistente**: são dois personagens, cada um com voz, nome e personalidade. Quem está na call ouve a apresentação e a música continua.
+  O nome muda só neste servidor e precisa da permissão **Alterar apelido**; a foto é a mesma para os dois.
+  A Luna também atende por "Assistente"; o Assistente não atende por "Luna", que pode ser alguém da call.
+- **Personalidades**: um campo para cada personagem. Cada servidor tem as suas; vazio volta à padrão.
+- **Outros botões**: como chama as pessoas em geral, tempo de conversa sem repetir o nome e volume da música, e voltar ao padrão
+  (o personagem escolhido e os apelidos ficam).
 
 Os ajustes ficam em `dados/servidores.json` e valem no lugar do `config.json`.
 
 ## Ajustes em `config.json`
 
+Se ele entender errado o nome de um artista ou estilo dito por voz, escreva o nome certo em `nomesDificeis` e reinicie o bot.
+
+A transcrição online usa os créditos do OpenRouter, só nas falas em que chamam o bot pelo nome: cerca de US$ 0,25 por hora dessas falas. Para transcrever só no PC, apague a linha `transcricaoOnline`.
+
+Enquanto alguém fala, a música abaixa para o bot entender melhor. Para ela não abaixar, acrescente `"abaixarAoOuvir": false`.
+
 `nome` (com `apelidos`), `modelo`, `modelosReserva` (usados quando o limite do principal acaba), `personalidade`, `maxPalavras`, `vozOnline` (voz com emoção; apague esse bloco para usar só a voz do PC), `voz` (voz do PC: 0 a 4 femininas, 5 a 9 masculinas; amostras com
 `node scripts/amostras.mjs`), `velocidadeDaVoz`, `qualidadeDaVoz` (mais alto = melhor e mais lento),
 `bordoesProibidos` (palavras que ele não usa para começar frases),
 `segundosDeConversa` (tempo em que dá para continuar sem repetir o nome) e `silencioMs` (pausa que indica o fim da fala).
+Em `personagens` ficam os dados da Luna: nome, `artigo` ("a" ou "o"), apelidos, personalidade, `amostra` da voz (com o `textoDaAmostra`) e a `voz` do PC. Dá para mudar o nome dela ou apagar o bloco.
 O nome também muda no Discord quando o bot liga. Se mudar o nome, mude também na `personalidade`. Reinicie o bot depois de editar.
 
 Para usar a IA no próprio PC, instale e deixe aberto o Ollama (https://ollama.com), rode `ollama pull qwen3.5:2b`, ponha `LLM_URL=http://127.0.0.1:11434/v1` no `.env` e `qwen3.5:2b` em `modelo`.
 
 ### Trocar a voz
 
-Sem amostra, a voz online usa a voz padrão do modelo. Para imitar outra, ponha um áudio curto em `vozes/` (essa pasta não vai para o git),
-o caminho dele em `vozOnline.amostra` e o que é dito nele em `vozOnline.textoDaAmostra`. Use só a sua voz ou a de quem autorizou.
+Sem amostra, a voz online imita a voz do PC escolhida em `voz`. Para imitar outra, ponha um áudio curto em `vozes/` (essa pasta não vai para o git),
+o caminho dele em `vozOnline.amostra` e o que é dito nele em `vozOnline.textoDaAmostra` (ou em `amostra` e `textoDaAmostra` do personagem). Use só a sua voz ou a de quem autorizou.
 
 ## Levar para uma VPS (Linux com Docker)
 

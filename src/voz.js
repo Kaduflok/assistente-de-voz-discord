@@ -1,13 +1,18 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { chaveOpenRouter, config, raiz } from './config.js';
-import { prepararFala, prepararFalaOnline } from './texto.js';
+import { chaveOpenRouter, config, personagens, raiz } from './config.js';
+import { pareceChamar, prepararFala, prepararFalaOnline, semCirilico } from './texto.js';
 
 const sherpa = createRequire(import.meta.url)('sherpa-onnx-node');
 const modelo = (...p) => path.join(raiz, 'models', ...p);
 const parakeet = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
 const supertonic = 'sherpa-onnx-supertonic-3-tts-int8-2026-05-11';
+
+// Nomes que a transcrição costuma errar: ela passa a prestar mais atenção neles. "/" e ":" separam os itens.
+const nomes = (config.nomesDificeis ?? []).map((n) => n.replace(/[/:]/g, ' ').trim()).filter(Boolean).map((n) => `${n} :3`).join('/');
+// Com música tocando, presta atenção também nos comandos.
+const comandos = (nome) => [nome, 'pula essa música', 'pula a música', 'para a música', 'próxima música'].map((n) => `${n} :2`).join('/');
 
 let stt, tts, vad;
 
@@ -25,7 +30,9 @@ export async function carregarVoz() {
         modelType: 'nemo_transducer',
         numThreads: config.threads,
         provider: 'cpu',
+        ...(nomes && { modelingUnit: 'bpe', bpeVocab: modelo(parakeet, 'bpe.vocab') }),
       },
+      ...(nomes && { decodingMethod: 'modified_beam_search', maxActivePaths: 4 }),
     }),
     sherpa.OfflineTts.createAsync({
       model: {
@@ -49,6 +56,8 @@ export async function carregarVoz() {
     sampleRate: 16000,
     numThreads: 1,
   }, 40);
+  // Prepara já a voz de cada personagem, para a primeira fala não demorar.
+  if (livres().length) for (const p of Object.values(personagens)) referenciaDe(p).catch((e) => console.warn(`Não consegui preparar a voz de ${p.nome}: ${e.message}`));
 }
 
 /** Diz se há voz humana no áudio (16 kHz mono). Evita transcrever ruído. */
@@ -62,12 +71,62 @@ function temFala(amostras) {
   return tem;
 }
 
-/** Transforma áudio (Float32Array, 16 kHz mono) em texto. Devolve '' se não houver fala. */
-export async function transcrever(amostras) {
-  if (!temFala(amostras)) return '';
-  const s = stt.createStream();
+// ---------- transcrição online, com a do PC de reserva ----------
+
+const PRAZO_TRANSCRICAO_MS = 2500;
+const termos = (nome) => [...new Set([nome, ...(config.nomesDificeis ?? []), 'playlist', 'SoundCloud', 'pula a música', 'para a música', 'sai da call'])];
+let transcricaoVolta = 0; // quando a online volta a ser tentada, depois de falhar
+
+export const usandoTranscricaoOnline = () => Boolean(config.transcricaoOnline && chaveOpenRouter);
+
+/** Arquivo WAV de 16 bits, mono. */
+function wav(amostras, taxa = 16000) {
+  const b = Buffer.alloc(44 + amostras.length * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(taxa, 24); b.writeUInt32LE(taxa * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write('data', 36); b.writeUInt32LE(amostras.length * 2, 40);
+  for (let i = 0; i < amostras.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(amostras[i] * 32767))), 44 + i * 2);
+  return b;
+}
+
+async function transcreverOnline(amostras, nome) {
+  const r = await fetch('https://openrouter.ai/api/v1/audio/transcriptions', {
+    method: 'POST',
+    // Fala comprida leva mais tempo para enviar e ler.
+    signal: AbortSignal.timeout(PRAZO_TRANSCRICAO_MS + Math.round(amostras.length / 160)),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${chaveOpenRouter}` },
+    body: JSON.stringify({
+      model: config.transcricaoOnline,
+      language: 'pt',
+      keyterms: termos(nome),
+      provider: { zdr: true }, // só serviços que não guardam o áudio
+      input_audio: { data: wav(amostras).toString('base64'), format: 'wav' },
+    }),
+  });
+  if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 150)}`), { segundos: r.status === 429 ? 20 : 300 });
+  // Tira avisos de som, como "(risos)" e "[música]", e as aspas dos nomes de música.
+  return String((await r.json()).text ?? '').replace(/\([^)]*\)|\[[^\]]*\]|["“”]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+async function transcreverNoPC(amostras, comMusica, nome) {
+  const s = nomes ? stt.createStream(comMusica ? `${nomes}/${comandos(nome)}` : nomes) : stt.createStream();
   s.acceptWaveform({ samples: amostras, sampleRate: 16000 });
-  return (await stt.decodeAsync(s)).text.trim();
+  return semCirilico((await stt.decodeAsync(s)).text.trim());
+}
+
+/**
+ * Transforma áudio (Float32Array, 16 kHz mono) em texto. Devolve '' se não houver fala.
+ * O PC transcreve tudo. Com `online`, o modelo pago só entra quando o PC ouve o nome do bot ou algo parecido.
+ */
+export async function transcrever(amostras, { comMusica = false, online = false, chamados = [config.nome] } = {}) {
+  if (!temFala(amostras)) return '';
+  const texto = await transcreverNoPC(amostras, comMusica, chamados[0]);
+  if (!online || !usandoTranscricaoOnline() || Date.now() < transcricaoVolta || !pareceChamar(texto, chamados)) return texto;
+  try { return await transcreverOnline(amostras, chamados[0]); } catch (e) {
+    transcricaoVolta = Date.now() + (e.segundos ?? 20) * 1000;
+    console.warn(`A transcrição online falhou (${e.message}); uso a do PC.`);
+    return texto;
+  }
 }
 
 /** Transforma texto em áudio. Devolve { samples, sampleRate }. */
@@ -100,18 +159,32 @@ export const paraDiscord = ({ samples, sampleRate }) => conversor(sampleRate)(sa
 
 const ESPERA_MS = 4000;
 const bloqueadas = new Map(); // modelo -> quando volta a ser tentado
-const { modelos: online = [], amostra, textoDaAmostra } = config.vozOnline ?? {};
-// Sem amostra, a voz online usa a voz padrão dela.
-const referencia = amostra && online.length && chaveOpenRouter
-  ? [
-    { type: 'input_audio', input_audio: { data: readFileSync(path.join(raiz, amostra)).toString('base64'), format: path.extname(amostra).slice(1) } },
-    { type: 'text', text: textoDaAmostra },
-  ] : null;
+const { modelos: online = [] } = config.vozOnline ?? {};
+const referencias = new Map();
+const FRASE_PADRAO = 'Poxa, Ana... sinto muito mesmo. Doze anos é uma vida inteira juntos. Espera, o Beto passou na faculdade? Que orgulho!';
+/** O som e o texto que ensinam a voz do personagem. Sem amostra, a voz do PC dele fala uma frase e serve de modelo. */
+async function criarReferencia({ amostra, textoDaAmostra, voz }) {
+  let data, format = 'wav', text = FRASE_PADRAO;
+  if (amostra) {
+    data = readFileSync(path.join(raiz, amostra));
+    format = path.extname(amostra).slice(1);
+    text = textoDaAmostra;
+  } else {
+    const { samples, sampleRate } = await sintetizar(FRASE_PADRAO, voz);
+    data = wav(samples, sampleRate);
+  }
+  return [{ type: 'input_audio', input_audio: { data: data.toString('base64'), format } }, { type: 'text', text }];
+}
+function referenciaDe(personagem) {
+  if (!referencias.has(personagem.id)) referencias.set(personagem.id, criarReferencia(personagem));
+  return referencias.get(personagem.id);
+}
 const livres = () => (chaveOpenRouter ? online.filter((m) => Date.now() >= (bloqueadas.get(m) ?? 0)) : []);
 
 export const usandoVozOnline = () => livres().length > 0;
 
-async function pedirVoz(modeloOnline, texto, sinal) {
+async function pedirVoz(modeloOnline, texto, sinal, personagem) {
+  const referencia = await referenciaDe(personagem);
   const prazo = new AbortController();
   const relogio = setTimeout(() => prazo.abort(new Error('demorou demais')), ESPERA_MS);
   try {
@@ -119,7 +192,7 @@ async function pedirVoz(modeloOnline, texto, sinal) {
       method: 'POST',
       signal: sinal ? AbortSignal.any([sinal, prazo.signal]) : prazo.signal,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${chaveOpenRouter}` },
-      body: JSON.stringify({ model: modeloOnline, input: texto, response_format: 'pcm', ...(referencia && { input_references: referencia }) }),
+      body: JSON.stringify({ model: modeloOnline, input: texto, response_format: 'pcm', input_references: referencia }),
     });
     if (!r.ok) {
       const e = new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 150)}`);
@@ -151,15 +224,15 @@ async function* tocarEnquantoChega(primeira, partes, taxa) {
 }
 
 /** Transforma texto em som pronto para o Discord, em pedaços. Devolve null se não houver o que falar. */
-export async function gerarAudio(texto, sinal) {
+export async function gerarAudio(texto, sinal, personagem = personagens.assistente) {
   const falado = prepararFala(texto);
   if (!/[\p{L}\p{N}]/u.test(falado)) return null;
   for (const m of livres()) {
-    try { return await pedirVoz(m, prepararFalaOnline(texto), sinal); } catch (e) {
+    try { return await pedirVoz(m, prepararFalaOnline(texto), sinal, personagem); } catch (e) {
       if (sinal?.aborted) return null;
       bloqueadas.set(m, Date.now() + (e.segundos ?? 60) * 1000);
       console.warn(`Voz ${m} falhou (${e.message}); uso outra.`);
     }
   }
-  return [paraDiscord(await sintetizar(falado))];
+  return [paraDiscord(await sintetizar(falado, personagem.voz))];
 }

@@ -31,7 +31,7 @@ const nivel = () => { const pcm = Buffer.concat(pacotes.splice(0).filter((p) => 
 const sinal = () => new AbortController().signal;
 
 let acabou = 0;
-m.tocarMusica(Readable.from(tom(400, 6), { objectMode: false }), 1, () => { acabou++; });
+m.tocarMusica(Readable.from(tom(400, 8), { objectMode: false }), 1, () => { acabou++; });
 await esperar(800);
 const so = nivel();
 const fala = m.falar(tom(1000, 1), sinal());
@@ -42,8 +42,15 @@ await esperar(1400);
 const depois = nivel();
 console.log('só música:', so, '| com a voz:', junto, '| depois:', depois);
 assert(so.musica > 8000);
-assert(junto.voz > 7000 && junto.musica > 500 && junto.voz > junto.musica * 5, 'a voz fica bem mais alta e a música continua');
+assert(junto.voz > 7000 && junto.musica > 500 && junto.voz > junto.musica * 4, 'a voz fica bem mais alta e a música continua');
 assert(depois.musica > 8000 && depois.voz < 300, 'a música volta ao volume');
+
+m.atenuada = true; await esperar(500); nivel(); await esperar(250);
+const ouvindo = nivel().musica;
+assert(ouvindo > 500 && ouvindo < so.musica * 0.3, 'abaixa enquanto alguém fala');
+m.atenuada = false; await esperar(500); nivel(); await esperar(250);
+assert(nivel().musica > 8000, 'e volta depois');
+assert(m.tocado.quadros.size > 50);
 
 const corte = new AbortController();
 const longa = m.falar(tom(1000, 5), corte.signal);

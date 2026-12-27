@@ -5,18 +5,19 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
-import { config } from './config.js';
+import { config, nomesDeTodos } from './config.js';
 import { distancia, normalizar } from './texto.js';
 
 const rodar = promisify(execFile);
 
 // ---------- entender o pedido ----------
 
-const nomes = [config.nome, ...config.apelidos].map(normalizar).join('|');
+const nomes = nomesDeTodos.map(normalizar).join('|');
 const inicio = new RegExp(`^(?:[\\s,.!?]+|(?:${nomes}|o|oh|oi|ola|ei|hey|e ai|fala|entao|ai|por favor|(?:voce |vc |tu |ce )?(?:pode|poderia|consegue)|(?:eu )?(?:quero|queria) que (?:voce|vc|tu)|da pra)(?![\\p{L}\\p{N}]))+`, 'u');
-const fim = new RegExp(`(?:[\\s,.!?]+(?:${nomes}|ai|por favor|(?:pra|para) (?:mim|gente|nos|a gente)|(?:no|do) sound ?cloud))*[\\s,.!?]*$`, 'u');
+const fim = new RegExp(`(?:[\\s,.!?]+(?:${nomes}|ai|por favor|(?:pra|para) (?:mim|gente|nos|a gente)|(?:no|do) sound ?cloud|pelo amor de deus))*[\\s,.!?]*$`, 'u');
 const lista = '(?:play ?lists?|pley ?list|pleilist|playlista|album|lista de musicas?)(?![\\p{L}])';
-const tocar = /^(?:(?:toca|toque|tocar|toques)|(?:bota|bote|botar|coloca|coloque|colocar|poe|ponha|por|solta|solte)(?= (?:ai )?(?:(?:pra|para) tocar|(?:(?:a|o|uma|um|aquela|aquele|outra|alguma|qualquer|minha) )?(?:musicas?|som|play ?list|pley ?list|pleilist|playlista|album|lista de)(?![\p{L}])))(?: ai)?(?: (?:pra|para) tocar)?)(?![\p{L}\p{N}])[\s,.]*/u;
+const conhecidos = (config.nomesDificeis ?? []).map(normalizar).join('|') || 'musica';
+const tocar = new RegExp(String.raw`^(?:(?:toca|toque|tocar|toques)|(?:quero|queria) ouvir|(?:eu )?pedi(?= .*(?:musica|${conhecidos}))|(?:bota|bote|botar|coloca|coloque|colocar|poe|ponha|por|solta|solte)(?= (?:ai )?(?:(?:pra|para) tocar|(?:(?:a|o|uma|um|aquela|aquele|outra|alguma|qualquer|minha) )?(?:musicas?|som|play ?list|pley ?list|pleilist|playlista|album|lista de)(?![\p{L}])))(?: ai)?(?: (?:pra|para) tocar)?)(?![\p{L}\p{N}])[\s,.]*`, 'u');
 const enfeite = /^(?:(?:ai|(?:pra|para) (?:mim|gente|nos|a gente))[\s,]+)*(?:(?:a|o|uma|um|aquela|aquele) )?(?:(?:musica|som|faixa)(?![\p{L}])[\s,:]*(?:chamad[ao] )?(?:(?:do|da|de|dos|das) )?)?/u;
 // "uma playlist de rock": o que sobra depois é o tema; sem tema, o bot escolhe.
 const playlist = new RegExp(`^(?:(?:ai|a|uma|outra|alguma|qualquer|aquela|minha|(?:pra|para) (?:mim|gente|nos|a gente))[\\s,]+)*${lista}`, 'u');
@@ -24,7 +25,7 @@ const escolher = new RegExp(`^(?:escolhe|escolha|escolher|decide|decida|muda|mud
 const antesDoTema = /^(?:[\s,.:]+|(?:(?:pra|para) (?:tocar|mim|gente|nos|a gente)|sozinho|ai|bo[am]s?|bem|legal|massa|voce mesmo|chamad[ao]|do|da|de|dos|das|com)(?![\p{L}\p{N}]))+/u;
 const qualquer = /^(?:(?:uma|um|umas|alguma|algum|qualquer|outra) (?:musicas?|som|coisa)|musicas?|som|(?:o )?que (?:voce|vc|tu) (?:quiser|preferir|gostar?|achar melhor))$/;
 const controles = {
-  parar: /^(?:para|pare|parar|desliga|desligue|tira|tire)(?: (?:de tocar|com|a|o|essa|esse|musica|faixa|som|isso|tudo|playlist))*$/,
+  parar: /^(?:para|pare|parar|desliga|desligue|tira|tire|tirar)(?: (?:de tocar|com|a|o|essa|esse|musica|faixa|som|isso|tudo|playlist))*$/,
   pular: /^(?:pula|pule|pular|passa|passe|passar|proxima|troca|troque|trocar|muda|mude|mudar|skip|skipa|avanca|vai (?:para|pra) (?:a )?proxima)(?: (?:a|o|essa|esse|esta|este|ai|logo|para|pra|proxima|musica|faixa|som|de|chata|ruim|tambem|tbm|tb|agora|dnv|de novo))*$/,
   pausar: /^(?:pausa|pause|pausar)(?: (?:a|o|essa|esse|musica|som|playlist))*$/,
   continuar: /^(?:continua|continue|continuar|despausa|volta|volte|retoma)(?: (?:a|o|com|tocar|tocando|musica|som|playlist))*$/,
@@ -54,6 +55,8 @@ export function entenderMusica(texto) {
   const comeco = cortar(n);
   n = n.replace(fim, '');
   for (const [acao, r] of Object.entries(controles)) if (r.test(n)) return { acao };
+  // Com música no fundo, o "pula" costuma ser ouvido como "olha", "olá" ou "bula".
+  if (/^(?:vou )?(?:olhar?|ola|ula|bula|pulo|pulha|fula),? (?:a |essa |esta )?musica$/.test(normalizar(original).replace(fim, '').replace(/^[\s,.!?]+/, '').replace(new RegExp(`^(?:${nomes})[\\s,.!?]+`, 'u'), ''))) return { acao: 'pular', duvida: true };
   // Corta o texto original a partir de uma posição da frase sem acentos.
   const resto = (pos) => original.slice(comeco + pos, comeco + n.length).replace(/^["'“”\s]+|["'“”\s]+$/g, '').slice(0, 200);
   const porTema = (pos) => {
@@ -72,6 +75,28 @@ export function entenderMusica(texto) {
   const pos = m[0].length + n.slice(m[0].length).match(enfeite)[0].length;
   const pedido = resto(pos);
   return /[\p{L}\p{N}]/u.test(pedido) && !/^(?:musicas?|som|aqui|alguma coisa)$/.test(normalizar(pedido)) ? { acao: 'tocar', pedido } : null;
+}
+
+/** Como a palavra soa, mais ou menos: "Liu Gela" vira "liujela". */
+const som = (s) => normalizar(s).replace(/[^\p{L}\p{N}]+/gu, '').replace(/y/g, 'i').replace(/g(?=[ei])/g, 'j').replace(/gu(?=[ei])/g, 'g')
+  .replace(/lh/g, 'l').replace(/h/g, '').replace(/(.)\1+/g, '$1');
+
+/** Troca um nome mal transcrito pelo certo, se soar parecido com um dos `nomesDificeis` do config.json. Olha o pedido inteiro e o que vem depois de "do" ou "com". */
+export function corrigirNome(pedido, nomes = config.nomesDificeis ?? []) {
+  const [, antes = '', dito = pedido] = pedido.match(/^(.+(?: (?:do|da|de|dos|das|com) (?:(?:o|a) )?|, ))(.+)$/i) ?? [];
+  // Também as últimas palavras, para "sete do sete Lil Gela".
+  const palavras = pedido.split(' ');
+  const finais = [1, 2, 3].filter((n) => n < palavras.length).map((n) => [`${palavras.slice(0, -n).join(' ')} `, palavras.slice(-n).join(' ')]);
+  for (const [comeco, parte] of [['', pedido], [antes, dito], ...finais]) {
+    const a = som(parte);
+    const certo = nomes.find((n) => {
+      const b = som(n);
+      // Começo e fim iguais: sem isso, nomes de outros artistas seriam trocados.
+      return a[0] === b[0] && a.slice(-2) === b.slice(-2) && distancia(a, b) <= Math.floor(b.length * 0.4);
+    });
+    if (certo) return comeco + certo;
+  }
+  return pedido;
 }
 
 // ---------- achar no SoundCloud ----------
@@ -93,7 +118,7 @@ function parecido(parte, todo) {
 
 /** Põe na frente a faixa que mais combina com o pedido, de preferência a original do artista. */
 export function ordenar(faixas, pedido) {
-  const [, titulo = pedido, artista = ''] = pedido.match(/^(.+) (?:do|da|de|dos|das|by) (.+)$/i) ?? [];
+  const [, titulo = pedido, artista = ''] = pedido.match(/^(.+)(?: (?:do|da|de|dos|das|by) |, )(.+)$/i) ?? [];
   const pedidas = new Set(normalizar(pedido).match(versoes));
   const nota = (f, i) => {
     const t = juntar(f.titulo);
@@ -118,9 +143,16 @@ function linkSoundCloud(pedido) {
   return /^(?:www\.|m\.|on\.)?soundcloud\.com$/.test(u.hostname) ? u.href : null;
 }
 
+const PRAZO_MS = 15_000; // para a busca responder e para uma faixa começar
+
 async function consultar(alvo, sinal, itens = 8) {
-  const { stdout } = await rodar('yt-dlp', ['--ignore-config', '--no-warnings', '--flat-playlist', '--playlist-items', `1:${itens}`, '-J', '--', alvo],
-    { signal: sinal, timeout: 25_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  // No Windows, fechar o yt-dlp pode deixar um filho dele aberto e a espera não acabaria; por isso o prazo é contado também aqui.
+  let relogio;
+  const demorou = new Promise((_, falhar) => { relogio = setTimeout(() => falhar(new Error('o SoundCloud demorou demais')), PRAZO_MS + 1000); });
+  const pedido = rodar('yt-dlp', ['--ignore-config', '--no-warnings', '--flat-playlist', '--playlist-items', `1:${itens}`, '-J', '--', alvo],
+    { signal: sinal, timeout: PRAZO_MS, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  pedido.catch(() => {});
+  const { stdout } = await Promise.race([pedido, demorou]).finally(() => clearTimeout(relogio));
   const j = JSON.parse(stdout);
   // Numa playlist, o SoundCloud só manda o título das primeiras faixas.
   const faixas = (j.entries ?? [j]).filter((e) => e && (e.webpage_url || e.url))
@@ -128,12 +160,28 @@ async function consultar(alvo, sinal, itens = 8) {
   return { titulo: j.title ?? '', autor: j.uploader ?? '', faixas, playlist: Boolean(j.entries) };
 }
 
+const porExtenso = { um: 1, primeiro: 1, dois: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12 };
+
+/** Datas ditas por voz: "7 do 7", "07 barra 07" e "sete do sete" viram "07/07", como nos títulos. */
+export function datas(pedido) {
+  const numero = `\\d{1,2}|${Object.keys(porExtenso).join('|')}`;
+  return pedido.replace(new RegExp(`(?<![\\p{L}\\p{N}])(${numero})(?: (?:barra|do) |/)(${numero})(?![\\p{L}\\p{N}])`, 'giu'), (tudo, a, b) => {
+    const [dia, mes] = [a, b].map((x) => porExtenso[x.toLowerCase()] ?? Number(x));
+    return dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12 ? [dia, mes].map((x) => String(x).padStart(2, '0')).join('/') : tudo;
+  });
+}
+
 /** Procura no SoundCloud. Devolve { faixas } da melhor para a pior ou, se for link de playlist, { playlist: true, titulo, faixas }. */
 export async function buscarMusica(pedido, sinal) {
   const link = linkSoundCloud(pedido);
   if (link) return consultar(link, sinal, MAX_DA_PLAYLIST);
   if (/https?:\/\//.test(pedido)) return { faixas: [] };
-  let { faixas } = await consultar(`scsearch8:${pedido}`, sinal);
+  pedido = datas(pedido);
+  // O "do" de "música do artista" atrapalha a busca do SoundCloud: procura também sem ele.
+  const semLigacao = pedido.replace(/^(.+) (?:do|da|de|dos|das|by) (.+)$/i, '$1 $2').replace(/,/g, '');
+  const buscas = await Promise.allSettled([...new Set([pedido, semLigacao])].map((b) => consultar(`scsearch8:${b}`, sinal)));
+  if (buscas.every((b) => b.status === 'rejected')) throw buscas[0].reason;
+  let faixas = [...new Map(buscas.flatMap((b) => b.value?.faixas ?? []).map((f) => [f.url, f])).values()];
   // O nome do artista pode ter sido mal entendido: tenta só com o da música.
   const titulo = pedido.match(/^(.+) (?:do|da|de|dos|das|by) .+$/i)?.[1];
   if (!faixas.length && titulo) ({ faixas } = await consultar(`scsearch8:${titulo}`, sinal));
@@ -271,7 +319,7 @@ async function abrir(faixa, sinal) {
     memoria.end(); // toca o que já veio
   });
   try {
-    const prazo = AbortSignal.timeout(25_000);
+    const prazo = AbortSignal.timeout(PRAZO_MS);
     const s = sinal ? AbortSignal.any([sinal, prazo]) : prazo;
     await Promise.race([once(fluxo, 'readable', { signal: s }), once(fluxo, 'close', { signal: s })]);
     if (!fluxo.readableLength) throw new Error(erro.trim() || 'veio sem áudio');

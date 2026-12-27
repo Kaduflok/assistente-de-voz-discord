@@ -1,6 +1,6 @@
 {
   "name": "assistente-de-voz-discord",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Bot de Discord em português que entra na call, ouve, conversa por voz, toca músicas do SoundCloud e transcreve",
   "license": "MIT",
   "private": true,
@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node src/index.js",
     "baixar": "node scripts/baixar.mjs",
-    "teste": "node scripts/teste.mjs && node --experimental-test-module-mocks scripts/teste-sessao.mjs && node --experimental-test-module-mocks scripts/teste-painel.mjs && node --experimental-test-module-mocks scripts/teste-ia.mjs && node --experimental-test-module-mocks scripts/teste-moderacao.mjs && node scripts/teste-transcricao.mjs && node --experimental-test-module-mocks scripts/teste-registro.mjs && node scripts/teste-misturador.mjs && node scripts/teste-musica.mjs"
+    "teste": "node scripts/teste.mjs && node --experimental-test-module-mocks scripts/teste-sessao.mjs && node --experimental-test-module-mocks scripts/teste-painel.mjs && node --experimental-test-module-mocks scripts/teste-personagens.mjs && node --experimental-test-module-mocks scripts/teste-ia.mjs && node --experimental-test-module-mocks scripts/teste-moderacao.mjs && node scripts/teste-transcricao.mjs && node --experimental-test-module-mocks scripts/teste-registro.mjs && node scripts/teste-misturador.mjs && node scripts/teste-musica.mjs"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

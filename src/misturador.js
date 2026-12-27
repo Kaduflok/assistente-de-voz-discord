@@ -1,6 +1,7 @@
 import OpusScript from 'opusscript';
 import { Readable } from 'node:stream';
 import { StreamType, createAudioResource } from '@discordjs/voice';
+import { Trilha } from './eco.js';
 
 const AMOSTRAS = 960; // 20 ms a 48 kHz
 const QUADRO = AMOSTRAS * 4; // estéreo, 16 bits
@@ -22,6 +23,8 @@ export class Misturador {
     this.pausada = false;
     this.ganho = 0; // volume da música neste instante
     this.segura = 0;
+    this.atenuada = false; // alguém está falando: a música abaixa para o bot entender
+    this.tocado = new Trilha(2500); // força do que saiu nos últimos 50 s, para reconhecer o eco
     this.vazios = 0;
     this.saida = null;
     // Se o tocador cair, o próximo som liga de novo.
@@ -98,15 +101,19 @@ export class Misturador {
     this.vazios = ativo ? 0 : this.vazios + 1;
     if (this.vazios > FOLGA) return null;
 
-    const alvo = this.segura ? baixo(this.volume) : this.volume;
+    const alvo = this.segura || this.atenuada ? baixo(this.volume) : this.volume;
     const antes = this.ganho;
     this.ganho = antes < alvo ? Math.min(alvo, antes + PASSO) : Math.max(alvo, antes - PASSO);
     const pcm = Buffer.alloc(QUADRO);
+    let soma = 0;
     for (let i = 0; i < QUADRO; i += 2) {
       let v = temVoz && i + 1 < voz.length ? voz.readInt16LE(i) : 0;
       if (musica && i + 1 < musica.length) v += musica.readInt16LE(i) * (antes + (this.ganho - antes) * (i / QUADRO));
-      pcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v))), i);
+      v = Math.max(-32768, Math.min(32767, Math.round(v)));
+      pcm.writeInt16LE(v, i);
+      soma += (v / 32768) ** 2;
     }
+    this.tocado.anotar(Math.sqrt(soma / (QUADRO / 2)));
     return pcm;
   }
 

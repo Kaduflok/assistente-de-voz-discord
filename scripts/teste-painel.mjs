@@ -5,12 +5,15 @@ import { mock } from 'node:test';
 import { PermissionFlagsBits } from 'discord.js';
 
 const real = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
-const inicio = { ...real.padrao, personalidade: real.personalidade, maxPalavras: 120, segundosDeConversa: 90, volumeDaMusica: 0.4, tratamento: '', apelidos: {} };
+const personagens = { assistente: { id: 'assistente', nome: 'Assistente', artigo: 'o', personalidade: real.personalidade }, luna: { id: 'luna', ...real.personagens.luna } };
+const padroes = () => ({ assistente: personagens.assistente.personalidade, luna: personagens.luna.personalidade });
+const inicio = { ...real.padrao, personagem: 'assistente', personalidades: padroes(), maxPalavras: 120, segundosDeConversa: 90, volumeDaMusica: 0.4, tratamento: '', apelidos: {} };
 let a = { ...inicio };
 mock.module(new URL('../src/config.js', import.meta.url).href, { namedExports: {
-  config: real, lerAjustes: () => a,
-  salvarAjustes: (g, m) => { a = { ...a, ...m }; if (a.personalidade === undefined) a.personalidade = inicio.personalidade; },
-  restaurarAjustes: () => { a = { ...inicio, apelidos: a.apelidos }; },
+  config: real, personagens, lerAjustes: () => ({ ...a, bot: personagens[a.personagem], personalidade: a.personalidades[a.personagem] }),
+  salvarPersonalidades: (g, m) => { for (const id in m) a.personalidades[id] = m[id] || personagens[id].personalidade; },
+  salvarAjustes: (g, m) => { a = { ...a, ...m }; },
+  restaurarAjustes: () => { a = { ...inicio, personalidades: padroes(), apelidos: a.apelidos }; },
 } });
 const { abrirCargos, abrirPainel, comandosPainel, montarPainel, mudarApelido, mudarLogs, tratarPainel } = await import('../src/painel.js');
 
@@ -22,8 +25,10 @@ const interacao = (tipo, id, extra = {}, admin = true) => ({
   update: async (p) => saida.push(['update', json(p)]), reply: async (p) => saida.push(['reply', p]), showModal: async (m) => saida.push(['modal', m.toJSON()]), ...extra,
 });
 const menu = (id, v, admin) => tratarPainel(interacao('menu', id, { values: [v] }, admin));
-const janela = (id, v) => tratarPainel(interacao('janela', id, { fields: { getTextInputValue: () => v } }));
-const botao = (id) => tratarPainel(interacao('botao', id));
+const janela = (id, v) => tratarPainel(interacao('janela', id, { fields: { getTextInputValue: (c) => (typeof v === 'string' ? v : v[c]) } }));
+let nomeNoServidor; let podeMudarNome = true;
+const servidor = { members: { me: { setNickname: async (n) => { if (!podeMudarNome) throw new Error('sem permissão'); nomeNoServidor = n; } } } };
+const botao = (id, admin = true) => tratarPainel(interacao('botao', id, { guild: servidor, followUp: async (m) => saida.push(['followUp', m]) }, admin));
 const marcada = (p, linha) => p.components[linha].components[0].options.find((o) => o.default)?.value;
 
 for (const c of comandosPainel.map((x) => x.toJSON())) {
@@ -42,15 +47,27 @@ await menu('chat', 'chamado'); assert.deepEqual([a.chat, a.quando_chat], ['respo
 await menu('tamanho', '30'); assert.equal(a.maxPalavras, 30);
 await menu('saida', 'ambos', false); assert.equal(a.saida, 'audio', 'sem permissão não muda');
 
-for (const id of ['personalidade', 'tratamento', 'tempo', 'volume']) { await botao(id); assert.equal(saida.at(-1)[0], 'modal'); }
-await janela('tempo', 'abc'); assert.equal(a.segundosDeConversa, 90);
-await janela('tempo', '30'); assert.equal(a.segundosDeConversa, 30);
-for (const v of ['101', '-5', 'alto', '']) { await janela('volume', v); assert.equal(a.volumeDaMusica, 0.4, v); }
-await janela('volume', '25%'); assert.equal(a.volumeDaMusica, 0.25);
-await janela('volume', '0'); assert.equal(a.volumeDaMusica, 0);
+for (const id of ['personalidade', 'tratamento', 'numeros']) { await botao(id); assert.equal(saida.at(-1)[0], 'modal'); }
+for (const [tempo, volume] of [['abc', '40'], ['601', '40'], ['30', '101'], ['30', 'alto'], ['30', '']]) {
+  await janela('numeros', { tempo, volume }); assert.deepEqual([a.segundosDeConversa, a.volumeDaMusica], [90, 0.4]);
+}
+await janela('numeros', { tempo: '30', volume: '25%' }); assert.deepEqual([a.segundosDeConversa, a.volumeDaMusica], [30, 0.25]);
+await janela('numeros', { tempo: '30', volume: '0' }); assert.equal(a.volumeDaMusica, 0);
 await janela('tratamento', 'chefe'); assert.equal(a.tratamento, 'chefe');
-await janela('personalidade', 'Um pirata.'); assert.equal(a.personalidade, 'Um pirata.');
-await janela('personalidade', ''); assert.equal(a.personalidade, inicio.personalidade);
+// Assistente e Luna: cada um com a sua personalidade, e a troca muda o nome no servidor.
+await janela('personalidade', { assistente: 'Um pirata.', luna: 'Uma rainha.' }); assert.deepEqual(a.personalidades, { assistente: 'Um pirata.', luna: 'Uma rainha.' });
+const campo = (nome) => json(montarPainel('g')).embeds[0].fields.find((f) => f.name === nome)?.value;
+assert.equal(campo('Personalidade do Assistente'), 'Um pirata.');
+await botao('trocar', false); assert.equal(a.personagem, 'assistente', 'só administradores');
+await botao('trocar'); assert.deepEqual([a.personagem, nomeNoServidor, campo('Personalidade da Luna')], ['luna', 'Luna', 'Uma rainha.']);
+const daLuna = json(montarPainel('g'));
+assert.equal(daLuna.embeds[0].title, 'Ajustes da Luna');
+assert.equal(daLuna.components[4].components[0].label, 'Trocar para o Assistente');
+assert(!JSON.stringify(daLuna).includes('"Assistente\\"') && JSON.stringify(daLuna.components[0]).includes('Luna'));
+podeMudarNome = false; const erro = console.error; console.error = () => {};
+await botao('trocar'); console.error = erro;
+assert.equal(a.personagem, 'assistente'); assert.match(saida.at(-1)[1].content, /Alterar apelido/);
+await janela('personalidade', ''); assert.deepEqual(a.personalidades, padroes());
 
 const apelido = (nome, pessoa, admin = true) => mudarApelido(interacao('', '', { options: { getUser: () => pessoa ?? null, getString: () => nome } }, admin));
 await apelido('Rei: do "LoL" 😎'); assert.equal(a.apelidos.u1, 'Rei do LoL');
@@ -85,6 +102,6 @@ await botao('restaurar'); assert.equal(a.tratamento, 'chefe', 'pede confirmaçã
 await botao('restaurar_sim'); assert.deepEqual([a.tratamento, a.ouvir, a.apelidos.u2], ['', true, 'Zé']);
 await apelido(null); assert.equal(a.apelidos.u1, undefined);
 a.apelidos = Object.fromEntries(Array.from({ length: 200 }, (_, n) => [String(n).padStart(19, '1'), 'x'.repeat(32)]));
-a.personalidade = 'y'.repeat(2000);
+a.personalidades.assistente = 'y'.repeat(2000);
 assert(json(montarPainel('g')).embeds[0].fields.every((f) => f.value.length <= 1024));
 console.log('Painel: tudo certo.');

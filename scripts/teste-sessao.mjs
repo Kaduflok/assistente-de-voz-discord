@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mock } from 'node:test';
 import { setTimeout as esperar } from 'node:timers/promises';
+import OpusScript from 'opusscript';
+import { Trilha } from '../src/eco.js';
 
 const falou = [];
-const ajustes = { chat: 'responder', ouvir: true, quando: 'chamado', quando_chat: 'chamado', saida: 'audio', segundosDeConversa: 1, volumeDaMusica: 0.4, apelidos: {} };
+const ajustes = { chat: 'responder', ouvir: true, quando: 'chamado', quando_chat: 'chamado', saida: 'audio', segundosDeConversa: 1, volumeDaMusica: 0.4, apelidos: {}, bot: { id: 'assistente', nome: 'Falante', artigo: 'o', apelidos: [] } };
 let resposta = ['Oi, Ana! ', 'Tudo ', 'certo. E você?'];
 let demora = 0;
 let pedidos = 0;
@@ -14,7 +16,7 @@ let online = false;
 
 // O misturador de verdade é testado em teste-misturador.mjs.
 class Misturador {
-  volume = 0; pausada = false; musica = null;
+  tocado = new Trilha(); atenuada = false; volume = 0; pausada = false; musica = null;
   falar(audio, sinal) {
     falou.push(audio); musicaNaFala = this.musica;
     return new Promise((r) => { const t = setTimeout(r, 30); sinal.addEventListener('abort', () => { clearTimeout(t); r(); }); });
@@ -25,6 +27,10 @@ class Misturador {
   fechar() {}
 }
 let musicaNaFala;
+let ouvido = '';
+let comMusica;
+let foiOnline;
+const vozes = [];
 mock.module(new URL('../src/misturador.js', import.meta.url).href, { namedExports: { Misturador } });
 const conexao = Object.assign(new EventEmitter(), {
   state: { status: 'ready' }, receiver: { speaking: new EventEmitter() }, subscribe() {}, destroy() { this.state.status = 'destroyed'; },
@@ -36,20 +42,21 @@ mock.module('@discordjs/voice', { namedExports: {
   createAudioPlayer: () => new EventEmitter(), entersState: async () => {}, joinVoiceChannel: () => conexao,
 } });
 mock.module(url('../src/config.js'), { namedExports: {
-  config: { nome: 'Falante', apelidos: [], silencioMs: 700 }, lerAjustes: () => ajustes,
+  config: { nome: 'Falante', apelidos: [], silencioMs: 700 }, lerAjustes: () => ajustes, nomesDeTodos: ['Falante', 'Fala'], nomesDe: (p) => [p.nome, ...p.apelidos],
 } });
 mock.module(url('../src/voz.js'), { namedExports: {
-  gerarAudio: async (t) => { textos.push(t); return [Buffer.alloc(3840)]; }, usandoVozOnline: () => online, transcrever: async () => '',
+  gerarAudio: async (t, sinal, bot) => { textos.push(t); vozes.push(bot.nome); return [Buffer.alloc(3840)]; }, usandoVozOnline: () => online, transcrever: async (a, o) => { ({ comMusica, online: foiOnline } = o); return ouvido; },
 } });
-const { entenderMusica, nomeDaFaixa, pedidoClaro } = await import('../src/musica.js');
+const { corrigirNome, entenderMusica, nomeDaFaixa, pedidoClaro } = await import('../src/musica.js');
 let fechadas = 0;
 let achadas = [{ titulo: 'Som', autor: 'Zé' }];
 let quebrada = null;
+let demoraBusca = 20;
 let evitados;
 let buscaDaPlaylist;
 let playlist = { titulo: 'Boa', autor: 'Zé', url: 'u1', faixas: [{ titulo: 'P1' }, { titulo: 'P2' }, { titulo: 'P3' }] };
 mock.module(url('../src/musica.js'), { namedExports: {
-  entenderMusica, nomeDaFaixa, pedidoClaro, buscarMusica: async (p, sinal) => { await esperar(20, null, { signal: sinal }); return { faixas: achadas }; },
+  corrigirNome: (p) => corrigirNome(p, []), entenderMusica, nomeDaFaixa, pedidoClaro, buscarMusica: async (p, sinal) => { await esperar(demoraBusca, null, { signal: sinal }); return { faixas: achadas }; },
   buscarPlaylist: async (tema, sinal, o) => { buscaDaPlaylist = [tema, o.sortear, [...o.evitar]]; return playlist; },
   abrirMusica: async (faixa) => { await esperar(20); if (faixa.titulo === quebrada) throw new Error('bloqueada'); return { faixa, fluxo: { musica: faixa.titulo }, fechar: () => { fechadas++; } }; },
 } });
@@ -74,7 +81,7 @@ const canal = {
 };
 const s = new Sessao(canal);
 const zerar = () => { textos.length = 0; falou.length = 0; pedidos = 0; };
-const calmo = async () => { do await esperar(20); while (s.atual); };
+const calmo = async () => { do await esperar(20); while (s.atual || s.buscando); };
 const respostas = [];
 const chat = (texto) => ({
   cleanContent: texto, content: texto, member: { displayName: 'Bia' }, author: { id: 'bia' }, client: { user: { id: 'bot' } },
@@ -178,6 +185,62 @@ let cancelou = 0;
 s.pedirMusica('x', async () => {}, () => { cancelou++; }); s.parar(); await calmo();
 assert.deepEqual([cancelou, s.musica], [1, null]);
 
+// Enquanto procura a música, continua conversando e avisa que está procurando.
+s.parar(); await calmo(); zerar(); demora = 0; demoraBusca = 2300; quebrada = null; ajustes.saida = 'audio';
+await s.ouviu('ana', 'falante, toca som do zé'); await s.ouviu('ana', 'falante, tudo bem?'); await esperar(300);
+assert.deepEqual([pedidos, textos.length, s.musica], [1, 3, null], 'respondeu antes de achar a música');
+await calmo();
+assert.deepEqual([textos[3], s.musica?.faixa.titulo], ['Peraí, estou procurando.', achadas[0].titulo]);
+zerar(); await s.ouviu('ana', 'falante, toca som do zé'); await s.ouviu('ana', 'falante, para a música'); await calmo();
+assert.deepEqual([textos, s.temMusica], [[], false], 'dá para cancelar durante a busca');
+demoraBusca = 20;
+
+// Microfone com a música da caixa de som: ignora. A mesma pessoa chamando o bot: atende. E a música abaixa enquanto ela fala.
+await s.ouviu('ana', 'falante, toca som do zé'); await calmo();
+const opus = new OpusScript(16000, 1);
+const microfone = async (texto, eco) => {
+  ouvido = texto; zerar();
+  const fluxo = new EventEmitter();
+  conexao.receiver.subscribe = () => fluxo;
+  s.ouvir('ana');
+  let abaixou = false;
+  for (let i = 0; i < 90; i++) {
+    const nivel = 0.05 + 0.4 * Math.abs(Math.sin(i / 7) * Math.sin(i / 3.1));
+    const b = Buffer.alloc(640);
+    for (let j = 0; j < 320; j++) b.writeInt16LE(Math.round(Math.sin(j / 3) * nivel * 32767), j * 2);
+    s.som.tocado.anotar(eco ? nivel : 0.05 + 0.4 * Math.abs(Math.cos(i / 2.3) * Math.sin(i / 11)));
+    fluxo.emit('data', Buffer.from(opus.encode(b, 320)));
+    abaixou ||= s.som.atenuada;
+    await esperar(16);
+  }
+  fluxo.emit('close'); await esperar(20); await calmo();
+  return abaixou;
+};
+const falaNormal = await microfone('falante, tudo bem?', false);
+assert.deepEqual([falaNormal, pedidos, comMusica, s.som.atenuada, foiOnline], [true, 1, true, false, true]);
+s.conversas.set('ana', Date.now() + 1000); logs.length = 0;
+await microfone('eu chamo princesa', true);
+assert.equal(foiOnline, false, 'o eco não vai para a internet');
+assert.deepEqual([pedidos, logs], [0, []], 'a letra da música não vira conversa');
+assert.equal(await microfone('falante, oi', true), false, 'depois do eco, esse microfone não abaixa a música por um tempo');
+assert.equal(pedidos, 1, 'quem chama pelo nome é sempre atendido');
+// Microfone sem pausa: corta em 12 s e continua ouvindo.
+const fluxos = [];
+conexao.receiver.speaking.users = new Map([['ana', 1]]);
+conexao.receiver.subscribe = () => { const f = new EventEmitter(); f.destroy = () => f.emit('close'); fluxos.push(f); return f; };
+ouvido = ''; s.ouvir('ana');
+const silencio = Buffer.from(opus.encode(Buffer.alloc(640), 320));
+for (let i = 0; i < 600; i++) fluxos[0].emit('data', silencio);
+assert.equal(fluxos.length, 2);
+conexao.receiver.speaking.users.clear(); fluxos[1].emit('close'); await esperar(20);
+assert.equal(s.ouvindo.size, 0);
+// Com música, a conversa sem o nome dura só 12 segundos.
+ajustes.segundosDeConversa = 90; pedidos = 0;
+s.conversas.set('ana', Date.now() + 70_000); await s.ouviu('ana', 'e aí?'); await calmo(); assert.equal(pedidos, 0);
+s.conversas.set('ana', Date.now() + 85_000); await s.ouviu('ana', 'e aí?'); await calmo(); assert.equal(pedidos, 1);
+ajustes.segundosDeConversa = 1; s.conversas.clear();
+await s.ouviu('ana', 'Olá, música, falante.'); await calmo(); assert.equal(s.musica, null, 'pula, mesmo ouvido errado');
+
 // "Ler e responder": pensa enquanto lê, e fala na ordem certa.
 s.parar(); await calmo(); zerar(); demora = 0; logs.length = 0;
 Object.assign(ajustes, { chat: 'ler_e_responder', quando_chat: 'sempre', saida: 'audio' });
@@ -253,6 +316,24 @@ await s.ouviu('ana', 'falante, quatro'); await calmo();
 await s.ouviu('ana', 'falante, cinco'); await calmo();
 assert.equal(textos.filter((t) => t.includes('limite')).length, 1);
 
+// Troca de personagem no painel: se apresenta com a outra voz, esquece a conversa e atende pelo nome novo.
+semLimite = false; zerar(); vozes.length = 0; logs.length = 0;
+s.conferirPersonagem(); await calmo(); assert.deepEqual(textos, [], 'sem troca, não fala nada');
+s.historico.push({ role: 'user', content: 'x' });
+const antigo = ajustes.bot;
+ajustes.bot = { id: 'luna', nome: 'Faladora', artigo: 'a', apelidos: [] };
+s.conferirPersonagem(); await calmo();
+assert.deepEqual([textos, vozes, s.historico], [['[animado] Oi, gente! Agora é a Faladora na call.'], ['Faladora'], []]);
+assert.match(logs.at(-1), /^Faladora\|voz/);
+await s.ouviu('ana', 'falante, oi'); await calmo(); assert.equal(pedidos, 0, 'o nome antigo não vale');
+await s.ouviu('ana', 'faladora, oi'); await calmo(); assert.equal(pedidos, 1);
+ajustes.bot = antigo; s.conferirPersonagem(); await calmo(); s.conversas.clear();
+
+// "Sai da call": se despede e sai. Falar de outra pessoa não conta.
+semLimite = false; zerar();
+await s.ouviu('ana', 'falante, o beto sai da call toda hora'); await calmo(); assert.equal(sessoes.size, 1);
+await s.ouviu('ana', 'sai da call'); await calmo(); assert.equal(sessoes.size, 1, 'sem o nome não sai');
+zerar(); await s.ouviu('ana', 'Falante, sai da call.'); await calmo();
+assert.deepEqual([textos, sessoes.size], [['Falou, gente! Tô saindo.'], 0]);
 s.sair();
-assert.equal(sessoes.size, 0);
 console.log('Lógica da call: tudo certo.');

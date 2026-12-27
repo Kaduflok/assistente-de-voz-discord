@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { PermissionFlagsBits as P } from 'discord.js';
 
-mock.module(new URL('../src/config.js', import.meta.url).href, { namedExports: { config: { nome: 'Assistente', apelidos: ['Assistent'] }, lerAjustes: () => ({ apelidos: { 5: 'Zezinho' } }) } });
+mock.module(new URL('../src/config.js', import.meta.url).href, { namedExports: { config: { nome: 'Assistente', apelidos: ['Assistent'] }, nomesDeTodos: ['Assistente', 'Assistent'], lerAjustes: () => ({ apelidos: { 5: 'Zezinho' } }) } });
 const { acharPessoa, atende, comandoRemover, entenderRemocao, pedidoDeRemocao, remover, tratarConfirmacao } = await import('../src/moderacao.js');
 comandoRemover.toJSON();
 mock.method(console, 'error', () => {});

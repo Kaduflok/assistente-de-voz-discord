@@ -10,7 +10,7 @@ import { registro } from './registro.js';
 import { Sessao, sessoes } from './sessao.js';
 import { prepararEscrita } from './texto.js';
 import { comandoTranscrever, comandoTranscricao, comandosTranscricao } from './transcricao.js';
-import { carregarVoz } from './voz.js';
+import { carregarVoz, usandoTranscricaoOnline } from './voz.js';
 
 if (!process.env.DISCORD_TOKEN) {
   console.error('Falta o token: copie .env.exemplo para .env e preencha DISCORD_TOKEN.');
@@ -28,7 +28,7 @@ const comandos = [
   new SlashCommandBuilder().setName('parar').setDescription('Para de falar e de tocar música agora'),
   new SlashCommandBuilder().setName('tocar').setDescription('Toca uma música do SoundCloud na call')
     .addStringOption((o) => o.setName('musica').setDescription('Nome da música e do artista, ou o link').setRequired(true).setMaxLength(200)),
-  new SlashCommandBuilder().setName('playlist').setDescription(`Toca uma playlist do SoundCloud. Sem nome, o ${config.nome} escolhe`)
+  new SlashCommandBuilder().setName('playlist').setDescription('Toca uma playlist do SoundCloud. Sem nome, o bot escolhe')
     .addStringOption((o) => o.setName('nome').setDescription('Nome, estilo ou artista. Deixe vazio para ele escolher').setMaxLength(200)),
   new SlashCommandBuilder().setName('pular').setDescription('Pula a música que está tocando'),
   comandoRemover,
@@ -77,8 +77,8 @@ async function executar(i) {
       return i.editReply('Não consegui conectar na call.');
     }
     const a = nova.ajustes;
-    nova.anotar(`${config.nome} entrou na call`);
-    return i.editReply(`Entrei em ${canal}.${a.ouvir ? ` Estou ouvindo a call; ${a.quando === 'sempre' ? 'pode falar comigo' : `diga "${config.nome}" para falar comigo`}. O áudio não é gravado, mas o que for dito na call vira texto e fica nos logs.` : ''}`);
+    nova.anotar(`${a.bot.nome} entrou na call`);
+    return i.editReply(`Entrei em ${canal}.${a.ouvir ? ` Estou ouvindo a call; ${a.quando === 'sempre' ? 'pode falar comigo' : `diga "${a.bot.nome}" para falar comigo`}. O áudio não é gravado${usandoTranscricaoOnline() ? ', mas quando me chamam pelo nome aquela fala vai para um serviço da internet que a transforma em texto sem guardar' : ''}; o texto do que for dito fica nos logs.` : ''}`);
   }
   // Daqui para baixo: só quem está na call manda.
   if (!sessao) return privado('Não estou em nenhuma call.');
@@ -113,7 +113,9 @@ client.on(Events.InteractionCreate, async (i) => {
     else if (i.customId?.startsWith('remover:')) await tratarConfirmacao(i, anotarEm(i.guildId));
     else if (i.customId?.startsWith('painel:')) {
       await tratarPainel(i);
-      sessoes.get(i.guildId)?.ajustarVolume(); // muda já na música que está tocando
+      const sessao = sessoes.get(i.guildId);
+      sessao?.ajustarVolume(); // muda já na música que está tocando
+      sessao?.conferirPersonagem();
     }
   } catch (e) {
     console.error(`erro em ${i.commandName ?? i.customId}:`, e);
